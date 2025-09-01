@@ -1,0 +1,29 @@
+# Local .terraform directories
+**/.terraform/*
+
+# Terraform state files
+*.tfstate
+*.tfstate.backup
+
+# Terraform crash log files
+crash.log
+
+# Terraform override files
+*.tfoverride
+
+# Terraform CLI configuration files
+.terraformrc
+terraform.rc
+
+# Variable definition files (if sensitive data is present and not managed separately)
+# Uncomment or modify as needed if you manage sensitive data through other means
+*.tfvars
+
+# Terraform plan files
+*.tfplan
+
+# Terraform dependency lock file (optional, see note below)
+.terraform.lock.hcl
+
+# Log files from my runs
+*.log
