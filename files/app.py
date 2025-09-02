@@ -1,6 +1,8 @@
 import psycopg2
 import string
 import random
+import redis
+import time
 from flask import Flask, request, redirect, jsonify
 
 app = Flask(__name__)
@@ -10,6 +12,41 @@ DB_HOST = "10.0.0.200"
 DB_NAME = "urldb"
 DB_USER = "myuser"
 DB_PASS = "mypassword"
+REDIS_HOST = "10.0.0.130" # IP of your redis-cache-lxc
+
+# --- Rate Limiter Settings ---
+RATE_LIMIT_COUNT = 10  # 10 requests
+RATE_LIMIT_WINDOW = 60 # per 60 seconds
+
+# Establish a reusable Redis connection
+redis_client = redis.Redis(host=REDIS_HOST, port=6379, decode_responses=True)
+
+# --- New Rate Limiter Logic ---
+@app.before_request
+def rate_limiter():
+    # Use the user's IP address as the key
+    # In a real app, you'd handle proxies via request.environ.get('HTTP_X_FORWARDED_FOR', request.remote_addr)
+    key = f"rate_limit:{request.remote_addr}"
+    now = time.time()
+
+    # Use a Redis pipeline for atomic operations
+    pipe = redis_client.pipeline()
+    # 1. Add current request timestamp. The score and member are the same.
+    pipe.zadd(key, {str(now): now})
+    # 2. Remove all timestamps older than our window
+    pipe.zremrangebyscore(key, 0, now - RATE_LIMIT_WINDOW)
+    # 3. Get the count of remaining timestamps
+    pipe.zcard(key)
+    # 4. Set an expiration on the key so it cleans itself up
+    pipe.expire(key, RATE_LIMIT_WINDOW)
+
+    # Execute the pipeline and get the results
+    results = pipe.execute()
+    request_count = results[2] # The result of the zcard command
+
+    if request_count > RATE_LIMIT_COUNT:
+        # Return a 429 Too Many Requests error
+        return jsonify(error="Rate limit exceeded"), 429
 
 def get_db_connection():
     conn = psycopg2.connect(host=DB_HOST, dbname=DB_NAME, user=DB_USER, password=DB_PASS)
@@ -59,7 +96,7 @@ def shorten_url():
         short_code = generate_short_code()
         cur.execute("INSERT INTO urls (short_code, original_url) VALUES (%s, %s)", (short_code, original_url))
         conn.commit()
-        
+
     cur.close()
     conn.close()
 

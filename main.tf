@@ -90,68 +90,155 @@
     }
 
     resource "proxmox_lxc" "mongo_db" {
-    hostname    = "mongo-db-lxc"
-    target_node = var.target_node
-    ostemplate  = var.lxc_template
+        hostname    = "mongo-db-lxc"
+        target_node = var.target_node
+        ostemplate  = var.lxc_template
 
-    rootfs {
-        storage = "local-lvm"
-        size = "8G"
-    }
-
-    password    = "admin"
-    unprivileged = true
-    start       = true
-
-    features {
-        nesting = true
-       # keyctl = true # Somehow this is blocking the apply command
-    }
-
-    network {
-        name   = "eth0"
-        bridge = "vmbr0"
-        ip     = "10.0.0.210/24"
-        gw     = "10.0.0.1"
-    }
-    
-    # Provisioners similar to postgres_db
-    provisioner "remote-exec" {
-        connection {
-        type        = "ssh"
-        user        = var.ssh_user
-        private_key = file(var.ssh_private_key_path)
-        host        = split("/", self.network[0].ip)[0]
+        rootfs {
+            storage = "local-lvm"
+            size = "8G"
         }
-        inline = [
-        "sudo apt-get update",
-        "sudo apt-get install -y docker.io docker-compose python3-setuptools",
-        "sudo usermod -aG docker ${var.ssh_user}",
-        "sudo mkdir -p /opt/mongo",
-        "sudo chown ${var.ssh_user}:${var.ssh_user} /opt/mongo"
-        ]
+
+        password    = "admin"
+        unprivileged = true
+        start       = true
+
+        features {
+            nesting = true
+        # keyctl = true # Somehow this is blocking the apply command
+        }
+
+        network {
+            name   = "eth0"
+            bridge = "vmbr0"
+            ip     = "10.0.0.210/24"
+            gw     = "10.0.0.1"
+        }
+        
+        # Provisioners similar to postgres_db
+        provisioner "remote-exec" {
+            connection {
+                type        = "ssh"
+                user        = var.ssh_user
+                private_key = file(var.ssh_private_key_path)
+                host        = split("/", self.network[0].ip)[0]
+            }
+            inline = [
+            "sudo apt-get update",
+            "sudo apt-get install -y docker.io docker-compose python3-setuptools",
+            "sudo usermod -aG docker ${var.ssh_user}",
+            "sudo mkdir -p /opt/mongo",
+            "sudo chown ${var.ssh_user}:${var.ssh_user} /opt/mongo"
+            ]
+        }
+
+        provisioner "file" {
+            connection {
+            type        = "ssh"
+            user        = var.ssh_user
+            private_key = file(var.ssh_private_key_path)
+            host        = split("/", self.network[0].ip)[0]
+            }
+            source      = "files/mongo-docker-compose.yml"
+            destination = "/opt/mongo/docker-compose.yml"
+        }
+
+        provisioner "remote-exec" {
+            connection {
+            type        = "ssh"
+            user        = var.ssh_user
+            private_key = file(var.ssh_private_key_path)
+            host        = split("/", self.network[0].ip)[0]
+            }
+            inline     = ["cd /opt/mongo && docker-compose up -d"]
+        }
     }
 
-    provisioner "file" {
-        connection {
-        type        = "ssh"
-        user        = var.ssh_user
-        private_key = file(var.ssh_private_key_path)
-        host        = split("/", self.network[0].ip)[0]
-        }
-        source      = "files/mongo-docker-compose.yml"
-        destination = "/opt/mongo/docker-compose.yml"
-    }
+    # --- Redis Cache for Rate Limiter ---
+    resource "proxmox_vm_qemu" "redis_cache" {
 
-    provisioner "remote-exec" {
-        connection {
-        type        = "ssh"
-        user        = var.ssh_user
-        private_key = file(var.ssh_private_key_path)
-        host        = split("/", self.network[0].ip)[0]
+        vmid        = 130
+        name        = "redis-cache-rate-limiter"
+        target_node = "pve"
+        agent       = 1
+        cores       = 1
+        memory      = 1024
+        boot        = "order=scsi0" # has to be the same as the OS disk of the template
+        clone       = "debian12-cloudinit" # The name of the template
+        scsihw      = "virtio-scsi-single"
+        vm_state    = "running"
+        automatic_reboot = true
+
+        # Cloud-Init configuration
+        cicustom   = "vendor=local:snippets/qemu-guest-agent.yml" # /var/lib/vz/snippets/qemu-guest-agent.yml
+        ciupgrade  = true
+        nameserver = "1.1.1.1 8.8.8.8"
+        ipconfig0  = "ip=10.0.0.130/24,gw=10.0.0.1"
+        skip_ipv6  = true
+        ciuser     = var.ssh_user
+        cipassword = var.ssh_password
+        sshkeys    = var.ssh_key
+
+        # Most cloud-init images require a serial device for their display
+        serial {
+            id = 0
         }
-        inline     = ["cd /opt/mongo && docker-compose up -d"]
-    }
+
+        disks {
+            scsi {
+            scsi0 {
+                # We have to specify the disk from our template, else Terraform will think it's not supposed to be there
+                disk {
+                storage = "local-lvm"
+                # The size of the disk should be at least as big as the disk in the template. If it's smaller, the disk will be recreated
+                size    = "5G" 
+                }
+            }
+            }
+            ide {
+            # Some images require a cloud-init disk on the IDE controller, others on the SCSI or SATA controller
+            ide1 {
+                cloudinit {
+                storage = "local-lvm"
+                }
+            }
+            }
+        }
+
+        network {
+            id = 0
+            bridge = "vmbr0"
+            model  = "virtio"
+        }
+
+        connection {
+            type        = "ssh"
+            user        = var.ssh_user
+            private_key = file(var.ssh_private_key_path)
+            host        = "10.0.0.130"
+        }
+
+        # 1. Install Docker and create the final app directory
+        provisioner "remote-exec" {
+            inline = [
+                "sleep 30; sudo apt-get update -y",
+                "sudo apt-get install -y docker.io docker-compose",
+                "sudo mkdir -p /opt/redis"
+            ]
+        }
+
+        provisioner "file" {
+            source      = "files/redis-docker-compose.yml"
+            destination = "/home/${var.ssh_user}/docker-compose.yml"
+        }
+
+        provisioner "remote-exec" {
+            inline = [ "sudo mv /home/${var.ssh_user}/docker-compose.yml /opt/redis/docker-compose.yml" ]
+        }
+
+        provisioner "remote-exec" {
+            inline = [ "cd /opt/redis && sudo docker-compose up -d" ]
+        }
     }
 
     resource "proxmox_vm_qemu" "web-servers" {
@@ -261,6 +348,12 @@
                 "sudo docker run -d --restart always -p 80:5000 my-python-app"
             ]
         }
+
+        # In your proxmox_vm_qemu "web_servers" resource
+        depends_on = [
+            proxmox_lxc.postgres_db,
+            proxmox_vm_qemu.redis_cache
+        ]
     }
 
     # --- Load Balancer VM ---
@@ -448,6 +541,17 @@
             }
             source      = "files/script.js"
             destination = "/home/${var.ssh_user}/script.js"
+        }
+
+        provisioner "file" {
+            connection {
+            type        = "ssh"
+            user        = var.ssh_user
+            private_key = file(var.ssh_private_key_path)
+            host        = "10.0.0.160"
+            }
+            source      = "files/rate-test.js"
+            destination = "/home/${var.ssh_user}/rate-test.js"
         }
 
     }
