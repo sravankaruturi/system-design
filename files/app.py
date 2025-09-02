@@ -25,6 +25,13 @@ def init_db():
             original_url TEXT NOT NULL
         );
     ''')
+    # Check if the index exists before creating it
+    cur.execute('''
+        SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+        WHERE c.relname = 'idx_original_url' AND n.nspname = 'public';
+    ''')
+    if cur.fetchone() is None:
+        cur.execute('CREATE INDEX idx_original_url ON urls (original_url);')
     conn.commit()
     cur.close()
     conn.close()
@@ -35,17 +42,24 @@ def generate_short_code(length=6):
 
 @app.route("/", methods=['GET'])
 def index():
-    return "URL Shortener is running!", 200
+    return "URL Shortener is running!\n", 200
 
 @app.route('/shorten', methods=['POST'])
 def shorten_url():
     original_url = request.form['url']
-    short_code = generate_short_code()
-
     conn = get_db_connection()
     cur = conn.cursor()
-    cur.execute("INSERT INTO urls (short_code, original_url) VALUES (%s, %s)", (short_code, original_url))
-    conn.commit()
+
+    cur.execute("SELECT short_code FROM urls WHERE original_url = %s", (original_url,))
+    existing_url = cur.fetchone()
+
+    if existing_url:
+        short_code = existing_url[0]
+    else:
+        short_code = generate_short_code()
+        cur.execute("INSERT INTO urls (short_code, original_url) VALUES (%s, %s)", (short_code, original_url))
+        conn.commit()
+        
     cur.close()
     conn.close()
 
