@@ -512,26 +512,31 @@
 
         provisioner "remote-exec" {
             connection {
-            type        = "ssh"
-            user        = var.ssh_user
-            private_key = file(var.ssh_private_key_path)
-            host        = "10.0.0.160"
+                type        = "ssh"
+                user        = var.ssh_user
+                private_key = file(var.ssh_private_key_path)
+                host        = "10.0.0.160"
             }
             inline = [
-                "sleep 30",
+                # Wait for cloud-init to finish
+                "echo 'Waiting for cloud-init to finish...'",
+                "while [ ! -f /var/lib/cloud/instance/boot-finished ]; do echo 'Still waiting...' && sleep 1; done",
+                "echo 'Cloud-init finished.'",
+
+                # Install prerequisites
                 "sudo apt-get update -y",
                 "sudo apt-get install -y gnupg curl",
 
-                # Add the k6 repository and key, chaining commands with &&
-                # "sudo gpg --no-default-keyring --keyring /usr/share/keyrings/k6-archive-keyring.gpg --keyserver hkp://keyserver.ubuntu.com:80 --recv-keys C5AD17C747E3415A3642D57D77C6C491D6AC1D69",
+                # Add the k6 repository and key
                 "curl -sL https://dl.k6.io/key.gpg | sudo gpg --dearmor -o /usr/share/keyrings/k6-archive-keyring.gpg",
                 "echo 'deb [signed-by=/usr/share/keyrings/k6-archive-keyring.gpg] https://dl.k6.io/deb stable main' | sudo tee /etc/apt/sources.list.d/k6.list",
 
+                # Install k6
                 "sudo apt-get update",
                 "sudo apt-get install -y k6"
             ]
         }
-
+        
         provisioner "file" {
             connection {
             type        = "ssh"

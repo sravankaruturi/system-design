@@ -12,6 +12,7 @@ DB_HOST = "10.0.0.200"
 DB_NAME = "urldb"
 DB_USER = "myuser"
 DB_PASS = "mypassword"
+
 REDIS_HOST = "10.0.0.130" # IP of your redis-cache-lxc
 
 # --- Rate Limiter Settings ---
@@ -21,7 +22,6 @@ RATE_LIMIT_WINDOW = 60 # per 60 seconds
 # Establish a reusable Redis connection
 redis_client = redis.Redis(host=REDIS_HOST, port=6379, decode_responses=True)
 
-# --- New Rate Limiter Logic ---
 @app.before_request
 def rate_limiter():
     # Use the user's IP address as the key

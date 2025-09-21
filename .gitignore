@@ -27,3 +27,5 @@ terraform.rc
 
 # Log files from my runs
 *.log
+files/.DS_Store
+.DS_Store
