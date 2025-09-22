@@ -73,7 +73,7 @@
         private_key = file(var.ssh_private_key_path)
         host        = split("/", self.network[0].ip)[0]
         }
-        source      = "files/pg-docker-compose.yml"
+        source      = "../databases/pg-docker-compose.yml"
         destination = "/opt/postgres/docker-compose.yml"
     }
 
@@ -139,7 +139,7 @@
             private_key = file(var.ssh_private_key_path)
             host        = split("/", self.network[0].ip)[0]
             }
-            source      = "files/mongo-docker-compose.yml"
+            source      = "../databases/mongo-docker-compose.yml"
             destination = "/opt/mongo/docker-compose.yml"
         }
 
@@ -161,7 +161,10 @@
         name        = "redis-cache-rate-limiter"
         target_node = "pve"
         agent       = 1
-        cores       = 1
+        cpu {
+            cores       = 1
+        }
+        
         memory      = 1024
         boot        = "order=scsi0" # has to be the same as the OS disk of the template
         clone       = "debian12-cloudinit" # The name of the template
@@ -221,14 +224,20 @@
         # 1. Install Docker and create the final app directory
         provisioner "remote-exec" {
             inline = [
-                "sleep 30; sudo apt-get update -y",
+                # Wait for cloud-init to finish before doing anything else
+                "echo 'Waiting for cloud-init to finish...'",
+                "while [ ! -f /var/lib/cloud/instance/boot-finished ]; do echo 'Still waiting...' && sleep 1; done",
+                "echo 'Cloud-init finished.'",
+
+                # Now, safely install packages
+                "sudo apt-get update -y",
                 "sudo apt-get install -y docker.io docker-compose",
-                "sudo mkdir -p /opt/redis"
+                "sudo mkdir -p /opt/redis",
             ]
         }
 
         provisioner "file" {
-            source      = "files/redis-docker-compose.yml"
+            source      = "../caching/redis-docker-compose.yml"
             destination = "/home/${var.ssh_user}/docker-compose.yml"
         }
 
@@ -246,10 +255,12 @@
         count = 2
 
         vmid        = count.index + 150
-        name        = "test-terraform-${count.index + 1}"
+        name        = "web-server-tf-${count.index + 1}"
         target_node = "pve"
         agent       = 1
-        cores       = 1
+        cpu {
+            cores       = 1
+        }
         memory      = 1024
         boot        = "order=scsi0" # has to be the same as the OS disk of the template
         clone       = "debian12-cloudinit" # The name of the template
@@ -309,23 +320,37 @@
         # 1. Install Docker and create the final app directory
         provisioner "remote-exec" {
             inline = [
-                "sleep 30; sudo apt-get update -y",
+                # Wait for cloud-init to finish before doing anything else
+                "echo 'Waiting for cloud-init to finish...'",
+                "while [ ! -f /var/lib/cloud/instance/boot-finished ]; do echo 'Still waiting...' && sleep 1; done",
+                "echo 'Cloud-init finished.'",
+
+                # Now, safely install packages
+                "sudo apt-get update -y",
                 "sudo apt-get install -y docker.io",
                 "sudo mkdir -p /opt/app",
             ]
         }
 
+        # provisioner "remote-exec" {
+        #     inline = [
+        #         "sleep 30; sudo apt-get update -y",
+        #         "sudo apt-get install -y docker.io",
+        #         "sudo mkdir -p /opt/app",
+        #     ]
+        # }
+
         # 2. Upload ONLY the necessary files to the user's home directory
         provisioner "file" {
-            source      = "files/app.py"
+            source      = "../web-servers/app.py"
             destination = "/home/${var.ssh_user}/app.py"
         }
         provisioner "file" {
-            source      = "files/Dockerfile"
+            source      = "../web-servers/Dockerfile"
             destination = "/home/${var.ssh_user}/Dockerfile"
         }
         provisioner "file" {
-            source      = "files/requirements.txt"
+            source      = "../web-servers/requirements.txt"
             destination = "/home/${var.ssh_user}/requirements.txt"
         }
 
@@ -362,7 +387,9 @@
         target_node = var.target_node
         clone       = var.vm_template
         agent       = 1
-        cores       = 1
+        cpu {
+            cores       = 1
+        }
         memory      = 512
         boot        = "order=scsi0" # has to be the same as the OS disk of the template
         scsihw      = "virtio-scsi-single"
@@ -412,40 +439,35 @@
             model  = "virtio"
         }
 
+        connection {
+            type        = "ssh"
+            user        = var.ssh_user
+            private_key = file(var.ssh_private_key_path)
+            host        = "10.0.0.100"
+        }
+
         # Step 1: Install Nginx
         provisioner "remote-exec" {
-            connection {
-                type        = "ssh"
-                user        = var.ssh_user
-                private_key = file(var.ssh_private_key_path)
-                host        = "10.0.0.100"
-            }
             inline = [
-                "sleep 30; sudo apt-get update -y", # Wait for cloud-init to finish
+                # Wait for cloud-init to finish before doing anything else
+                "echo 'Waiting for cloud-init to finish...'",
+                "while [ ! -f /var/lib/cloud/instance/boot-finished ]; do echo 'Still waiting...' && sleep 1; done",
+                "echo 'Cloud-init finished.'",
+
+                # Now, safely install packages
+                "sudo apt-get update -y",
                 "sudo apt-get install -y nginx"
             ]
         }
 
         # Step 2: Upload config to a temporary location
         provisioner "file" {
-            connection {
-                type        = "ssh"
-                user        = var.ssh_user
-                private_key = file(var.ssh_private_key_path)
-                host        = "10.0.0.100"
-            }
-            source      = "files/nginx.conf"
+            source      = "../web-servers/nginx.conf"
             destination = "/tmp/nginx.conf" # Use /tmp instead
         }
 
         # Step 3: Use sudo to move the file to its final destination and reload nginx
         provisioner "remote-exec" {
-            connection {
-                type        = "ssh"
-                user        = var.ssh_user
-                private_key = file(var.ssh_private_key_path)
-                host        = "10.0.0.100"
-            }
             inline = [
                 "sudo mv /tmp/nginx.conf /etc/nginx/sites-available/default",
                 "sudo systemctl reload nginx"
@@ -460,7 +482,9 @@
         target_node = var.target_node
         clone       = var.vm_template
         agent       = 1
-        cores       = 1
+        cpu {
+            cores       = 1
+        }
         memory      = 1024
         boot        = "order=scsi0" # has to be the same as the OS disk of the template
         scsihw      = "virtio-scsi-single"
@@ -536,7 +560,7 @@
                 "sudo apt-get install -y k6"
             ]
         }
-        
+
         provisioner "file" {
             connection {
             type        = "ssh"
@@ -544,7 +568,7 @@
             private_key = file(var.ssh_private_key_path)
             host        = "10.0.0.160"
             }
-            source      = "files/script.js"
+            source      = "../load-testing/script.js"
             destination = "/home/${var.ssh_user}/script.js"
         }
 
@@ -555,7 +579,7 @@
             private_key = file(var.ssh_private_key_path)
             host        = "10.0.0.160"
             }
-            source      = "files/rate-test.js"
+            source      = "../load-testing/rate-test.js"
             destination = "/home/${var.ssh_user}/rate-test.js"
         }
 
